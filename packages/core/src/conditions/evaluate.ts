@@ -213,11 +213,33 @@ function evaluateConditionMatch(
 ): boolean {
   // Handle multi-field 'when' (object form)
   if (condition.when !== undefined && typeof condition.when === "object") {
+    // With a top-level state matcher, `{ a: {}, b: {} }` only lists the fields.
+    const onlyListsFields =
+      condition.isDisabled !== undefined || condition.isValid !== undefined;
+
     // All field conditions must match (AND logic)
     for (const [fieldName, matcher] of Object.entries(condition.when)) {
+      if (
+        onlyListsFields &&
+        isPlainObject(matcher) &&
+        Object.keys(matcher).length === 0
+      ) {
+        continue;
+      }
       if (!evaluateFieldMatcher(fieldName, matcher, fieldValues, fieldStates)) {
         return false;
       }
+    }
+
+    // Top-level isValid applies to every listed field
+    if (condition.isValid !== undefined) {
+      const isEveryFieldAsExpected = Object.keys(condition.when).every(
+        (fieldName) => {
+          const state = own(fieldStates, fieldName);
+          return (!state?.invalid && !state?.error) === condition.isValid;
+        },
+      );
+      if (!isEveryFieldAsExpected) return false;
     }
 
     // Check top-level isDisabled matcher for object when
@@ -414,6 +436,7 @@ export function evaluateConditions(
     );
 
     if (!isMatched) {
+      if (!hasSetCondition && isBlank(condition)) isSetBlank = true;
       continue;
     }
 
@@ -466,6 +489,9 @@ export function evaluateConditions(
     hasDisabledCondition,
     hasVisibleCondition,
     hasSetCondition,
+    ...((hasSetCondition ? setValue === undefined : isSetBlank) && {
+      isSetBlank: true,
+    }),
   };
 }
 

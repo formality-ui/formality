@@ -164,4 +164,10 @@ export interface ConditionResult {
 
   /** Was any condition's set/selectSet action evaluated */
   hasSetCondition: boolean;
+
+  /**
+   * True when no value can be computed any more (an operand of `selectSet` was
+   * cleared), so a value set earlier by the rule is out of date.
+   */
+  isSetBlank?: boolean;
 }

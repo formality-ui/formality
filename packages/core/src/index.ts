@@ -146,3 +146,18 @@ export {
   getUnusedFields,
   getOrderedUnusedFields,
 } from "./labels";
+
+// Shared by the framework adapters
+export {
+  normalizeConditions,
+  normalizeFieldConfig,
+  normalizeFieldsConfig,
+  normalizeFormConfig,
+} from "./config/normalize";
+export { stripUnsafeProps } from "./config/sanitize";
+export {
+  readValue,
+  resolveDerivedValues,
+  usesDisabledState,
+} from "./conditions/derive";
+export { isSameValue } from "./utils";
