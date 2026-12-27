@@ -394,6 +394,16 @@ export function evaluateConditions(
   let hasVisibleCondition = false;
   let hasSetCondition = false;
 
+  // Rules that do not match right now, but whose expression has no result
+  // either (an operand was cleared): a value they set earlier is out of date.
+  let isSetBlank = false;
+  const isBlank = ({ set, selectSet }: ConditionDescriptor): boolean => {
+    if (set !== undefined || selectSet === undefined) return false;
+    if (typeof selectSet === "function") return false;
+    const value = quietly(() => evaluateDescriptor(selectSet, context));
+    return value === undefined || value === null;
+  };
+
   // Evaluate each condition in order
   for (const condition of conditions) {
     const isMatched = evaluateConditionMatch(
