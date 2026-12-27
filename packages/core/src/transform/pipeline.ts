@@ -2,6 +2,8 @@
 // Pure functions for parsing and formatting field values
 // ZERO framework dependencies
 
+import { own, warnDev } from "../utils";
+
 /**
  * Parser function type
  * Transforms user input into form value
@@ -65,7 +67,7 @@ export function parse(
 
   // Named parser
   if (typeof parserSpec === "string") {
-    const parser = namedParsers?.[parserSpec];
+    const parser = own(namedParsers, parserSpec);
     if (!parser) {
       if (process.env.NODE_ENV !== "production") {
         console.warn(`Parser "${parserSpec}" not found in parsers config`);
@@ -128,7 +130,7 @@ export function format(
 
   // Named formatter
   if (typeof formatterSpec === "string") {
-    const formatter = namedFormatters?.[formatterSpec];
+    const formatter = own(namedFormatters, formatterSpec);
     if (!formatter) {
       if (process.env.NODE_ENV !== "production") {
         console.warn(
@@ -176,6 +178,9 @@ export function format(
  * extractValueField({ id: 5, name: "Acme" }, "id")
  * // → 5
  *
+ * extractValueField([{ id: 1 }, { id: 2 }], "id")
+ * // → [1, 2]
+ *
  * extractValueField("simple", "id")
  * // → "simple" (no extraction needed)
  */
@@ -198,6 +203,20 @@ export function extractValueField(
     return value;
   }
 
+  // A multi-select holds a list of options
+  if (Array.isArray(value)) {
+    return value.map((item) => extractValueField(item, valueField));
+  }
+
+  // Without that key, sending the whole value beats losing the choice
+  if (!(valueField in value)) {
+    warnDev(
+      `valueField "${valueField}" is not in the selected value. ` +
+        `Submitting the whole value.`,
+    );
+    return value;
+  }
+
   // Extract the field
   return (value as Record<string, unknown>)[valueField];
 }
@@ -209,7 +228,8 @@ export function extractValueField(
  * Example: "client" field with getSubmitField → "clientId"
  *
  * @param fieldName - Original field name
- * @param getSubmitField - Transform function
+ * @param getSubmitField - Transform function, or the name itself (JSON config
+ *   cannot hold a function)
  * @returns Transformed field name
  *
  * @example
@@ -218,10 +238,13 @@ export function extractValueField(
  */
 export function transformFieldName(
   fieldName: string,
-  getSubmitField?: (name: string) => string,
+  getSubmitField?: ((name: string) => string) | string,
 ): string {
   if (!getSubmitField) {
     return fieldName;
+  }
+  if (typeof getSubmitField !== "function") {
+    return typeof getSubmitField === "string" ? getSubmitField : fieldName;
   }
   return getSubmitField(fieldName);
 }

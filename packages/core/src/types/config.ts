@@ -223,9 +223,10 @@ export interface FieldConfig {
 
   /**
    * Submit-side field name transformation. Overrides the input type's
-   * getSubmitField. See §6.4.4.
+   * getSubmitField. See §6.4.4. Config stored as JSON gives the submit name
+   * itself, e.g. `"clientId"`.
    */
-  getSubmitField?: (fieldName: string) => string;
+  getSubmitField?: ((fieldName: string) => string) | string;
 
   /** Register options forwarded to the framework's field register call (typed loose for framework agnosticism; React consumers see react-hook-form's `RegisterOptions` via `ReactFieldConfig`) */
   rules?: Record<string, unknown>;
