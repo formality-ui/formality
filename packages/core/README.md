@@ -182,7 +182,7 @@ humanizeLabel("userId"); // 'User Id'
 | Function                                                 | Description                             |
 | -------------------------------------------------------- | --------------------------------------- |
 | `deepMerge(target, source)`                              | Deep merge objects                      |
-| `mergeInputConfigs(base, override)`                      | Merge input configurations              |
+| `mergeInputConfigs(base, override)`                      | Merge form input types over provider's  |
 | `resolveInputConfig(type, inputs, formInputs)`           | Resolve input configuration             |
 | `resolveFieldType(name, config, inputs)`                 | Resolve field type from config          |
 | `mergeStaticProps(layers)`                               | Merge static props from multiple layers |

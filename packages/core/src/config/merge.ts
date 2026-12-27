@@ -8,9 +8,21 @@ import type {
   FormConfig,
   FormalityProviderConfig,
 } from "../types";
+import { isPlainObject, own } from "../utils";
+
+/**
+ * Only plain data objects are merged key by key. Class instances (Date, Map, …)
+ * and framework elements/components (`$$typeof`) are values: a key-by-key copy
+ * of them would be broken, so they are replaced whole.
+ */
+const isMergeable: (value: unknown) => value is object = isPlainObject;
 
 /**
  * Deep merge two objects, with the second object taking precedence
+ *
+ * Nested plain objects are merged; everything else (arrays, functions, class
+ * instances, framework elements) is replaced. `undefined` in the override means
+ * "not specified" and keeps the base value.
  *
  * @param base - Base object
  * @param override - Override object (takes precedence)
@@ -34,14 +46,7 @@ export function deepMerge<T extends object>(
       continue;
     }
 
-    if (
-      typeof baseValue === "object" &&
-      baseValue !== null &&
-      typeof overrideValue === "object" &&
-      overrideValue !== null &&
-      !Array.isArray(baseValue) &&
-      !Array.isArray(overrideValue)
-    ) {
+    if (isMergeable(baseValue) && isMergeable(overrideValue)) {
       // Recursively merge objects
       result[key as keyof T] = deepMerge(
         baseValue as object,
@@ -57,7 +62,35 @@ export function deepMerge<T extends object>(
 }
 
 /**
+ * `InputConfig` keys that hold one opaque value rather than nested config.
+ * Components can be plain objects (Vue, React.memo) and a default value is
+ * data, so blending two of either gives something neither side asked for.
+ */
+const OPAQUE_INPUT_KEYS = ["component", "template", "defaultValue"] as const;
+
+function mergeInputConfig(
+  base: InputConfig,
+  override: Partial<InputConfig>,
+): InputConfig {
+  const result = deepMerge(base, override);
+  for (const key of OPAQUE_INPUT_KEYS) {
+    if (override[key] !== undefined) {
+      result[key] = override[key];
+    }
+  }
+  return result;
+}
+
+/**
  * Merge input configurations from multiple sources
+ *
+ * This is the single place that defines what `FormConfig.inputs` means:
+ * - a kind the provider already has is deep-merged (`props` key by key;
+ *   `component`, `template` and `defaultValue` are replaced whole);
+ * - a kind the provider does not have is added.
+ *
+ * The function form follows the same rule: its result is merged over the
+ * provider's kinds, so a kind it leaves out is kept.
  *
  * Priority order (highest to lowest):
  * 1. Form-level inputs
@@ -86,8 +119,12 @@ export function mergeInputConfigs(
   const result = { ...providerInputs };
 
   for (const [type, overrides] of Object.entries(formInputs)) {
-    if (result[type]) {
-      result[type] = deepMerge(result[type], overrides);
+    if (!overrides) {
+      continue;
+    }
+    const existing = own(result, type);
+    if (existing) {
+      result[type] = mergeInputConfig(existing, overrides);
     } else {
       result[type] = overrides as InputConfig;
     }
@@ -109,7 +146,7 @@ export function resolveInputConfig(
   inputs: Record<string, InputConfig>,
   defaultType: string = "textField",
 ): InputConfig | undefined {
-  return inputs[type] ?? inputs[defaultType];
+  return own(inputs, type) ?? own(inputs, defaultType);
 }
 
 /**

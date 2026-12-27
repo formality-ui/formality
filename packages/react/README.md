@@ -182,6 +182,28 @@ Individual field with automatic configuration resolution.
 | `fieldProps` | `object` | Resolved field props |
 | `watchers` | `object` | Watched field values |
 
+**Unknown types:** a field whose `type` is not in the provider's `inputs` or in
+`formConfig.inputs` (or has no `component` there) is drawn as the default
+`textField`. In development, a console warning names the field and the type.
+
+### Input types for a single form
+
+`formConfig.inputs` overrides the provider's input types for one form, and adds
+types the provider does not have. It is an object, or a function that receives
+the provider's types.
+
+```tsx
+const formConfig = {
+  inputs: {
+    textField: { props: { size: "small" } }, // merged over the provider's
+    choice: { component: Picker, defaultValue: "" }, // new, for this form only
+  },
+};
+```
+
+`props` are merged key by key; `component`, `template` and `defaultValue` are
+replaced whole.
+
 ### FieldGroup
 
 Apply conditions to multiple fields.

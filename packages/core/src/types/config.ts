@@ -285,8 +285,14 @@ export interface GroupConfig {
  */
 export interface FormConfig {
   /**
-   * Input type overrides - can be object OR function
-   * Function form allows dynamic modification based on all available inputs
+   * Input types for this form - can be object OR function
+   *
+   * A type the provider already has is deep-merged over the provider's
+   * (`component`, `template` and `defaultValue` are replaced whole). A type the
+   * provider does not have is added for this form; give it a `component`.
+   *
+   * Function form allows dynamic modification based on all available inputs.
+   * Its result is merged the same way, so types it leaves out are kept.
    */
   inputs?:
     | Record<string, Partial<InputConfig>>

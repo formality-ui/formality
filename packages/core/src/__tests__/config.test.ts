@@ -99,6 +99,18 @@ describe("Config Module", () => {
 
       expect(deepMerge(base, override as any)).toEqual({ a: 1, b: 3 });
     });
+
+    it("should replace class instances and framework elements whole", () => {
+      const date = new Date(0);
+      const element = { $$typeof: Symbol.for("react.element"), props: {} };
+      const merged = deepMerge(
+        { date: new Date(1), icon: { ...element, key: "old" } } as any,
+        { date, icon: element },
+      );
+
+      expect(merged.date).toBe(date);
+      expect(merged.icon).toBe(element);
+    });
   });
 
   describe("mergeInputConfigs", () => {
@@ -150,6 +162,39 @@ describe("Config Module", () => {
         component: "Custom",
         defaultValue: "",
       });
+    });
+
+    it("should deep-merge props but replace component, template and defaultValue whole", () => {
+      const component = { name: "New" };
+      const template = { name: "NewTemplate" };
+      const defaultValue = { from: 5 };
+      const merged = mergeInputConfigs(
+        {
+          range: {
+            component: { name: "Old", setup: true },
+            template: { name: "OldTemplate", setup: true },
+            defaultValue: { from: 1, to: 2 },
+            props: { size: "small", tone: "plain" },
+          },
+        },
+        {
+          range: { component, template, defaultValue, props: { tone: "loud" } },
+        },
+      );
+
+      expect(merged.range.component).toBe(component);
+      expect(merged.range.template).toBe(template);
+      expect(merged.range.defaultValue).toBe(defaultValue);
+      expect(merged.range.props).toEqual({ size: "small", tone: "loud" });
+    });
+
+    it("should ignore a null override", () => {
+      const merged = mergeInputConfigs(providerInputs, {
+        textField: null,
+        custom: null,
+      } as any);
+
+      expect(merged).toEqual(providerInputs);
     });
   });
 

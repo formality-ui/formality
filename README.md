@@ -585,6 +585,40 @@ const inputs = {
 };
 ```
 
+### Input types for a single form
+
+`formConfig.inputs` changes the provider's input types for one form, and can add
+types the provider does not have:
+
+```tsx
+const formConfig = {
+  inputs: {
+    // Existing type: merged over the provider's
+    textField: { props: { size: "small" } },
+    // New type: only this form knows it
+    choice: { component: Picker, defaultValue: "" },
+  },
+};
+
+<Form config={{ color: { type: "choice" } }} formConfig={formConfig}>
+  <Field name="color" />
+</Form>;
+```
+
+- For an existing type, `props` are merged key by key. `component`, `template`
+  and `defaultValue` are replaced whole. `undefined` keeps the provider's value.
+- `inputs` can also be a function that receives the provider's types:
+  `inputs: (all) => ({ textField: { debounce: 500 } })`. Its result is merged the
+  same way, so types it leaves out are kept.
+- Stored (JSON) config cannot inject HTML or scripts: `dangerouslySetInnerHTML`,
+  `srcDoc`, `javascript:` addresses and tags such as `script` are dropped.
+- Define the object outside your component or memoize it. A component created
+  during render makes React remount the field.
+
+A field whose type is not registered anywhere (or has no `component`) is drawn
+as the default `textField`. In development, a console warning names the field
+and the type.
+
 ### Composing input types: reuse a component + default props + named transforms
 
 An input type is just an `InputConfig` that bundles a `component` with optional

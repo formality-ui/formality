@@ -994,7 +994,8 @@ interface ErrorMessagesConfig {
 
 ```typescript
 interface FormConfig {
-  // Input type overrides - can be object OR function
+  // Input types for this form - can be object OR function.
+  // Existing types are deep-merged over the provider's; new types are added.
   inputs?:
     | Record<string, Partial<InputConfig>>           // Static overrides
     | ((allInputs: Record<string, InputConfig>) =>   // Function for dynamic overrides
@@ -2809,7 +2810,8 @@ property at submit than its type default.
 - **`recordKey` independence.** A field-level `defaultValue` is a static
   fallback, independent of `recordKey` (which only affects record lookups).
 - **Interaction with `FormConfig.inputs` overrides.** `FormConfig.inputs`
-  already deep-merges partial `InputConfig`s per type. The new field-level
+  already deep-merges partial `InputConfig`s per type (`component`, `template`
+  and `defaultValue` are replaced whole). The new field-level
   fields are orthogonal: form-level `inputs` adjusts the *type*; field-level
   adjusts one *instance*. Field still wins over type-after-form-merge.
 
