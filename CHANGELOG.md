@@ -1,3 +1,24 @@
+# [0.5.0](https://github.com/formality-ui/formality/compare/v0.4.0...v0.5.0) (2026-12-27)
+
+
+### Bug Fixes
+
+* **core:** accept multi-select values and stored submit names ([184eae4](https://github.com/formality-ui/formality/commit/184eae476e73b68a7658e0030b7a2537505a7b1c))
+* **core:** apply a top-level isValid to every listed field ([8c8cdfa](https://github.com/formality-ui/formality/commit/8c8cdfacab786537eab434bf6729ed29d6ac2e0c))
+* **core:** call named validators once instead of probing ([a7983df](https://github.com/formality-ui/formality/commit/a7983dfa696c0136c9b6b8c8e31f90866ff65cd3))
+* **core:** look up config entries by own property ([adbe1fb](https://github.com/formality-ui/formality/commit/adbe1fb4dd4c852b6dde2fe43d05d7b1e0224c29))
+* **core:** merge form input kinds over the provider's ([e0c44ff](https://github.com/formality-ui/formality/commit/e0c44ffb1b2206418c3daebe71172818453bd422))
+* **core:** read member paths and refuse compound expressions ([ff3ec54](https://github.com/formality-ui/formality/commit/ff3ec543d05d5639add732bf9b856db1864305d0))
+* **react:** render inputs only for their own changes ([be7f935](https://github.com/formality-ui/formality/commit/be7f935de57a5922f7fca84f3de7e281ed3bd2bd))
+
+
+### Features
+
+* **core:** add shared lookup and value helpers ([7098b75](https://github.com/formality-ui/formality/commit/7098b754c4ba6840c248d4297cbc9afcfb67620f))
+* **core:** derive opening values from set rules ([0932c3c](https://github.com/formality-ui/formality/commit/0932c3c525ae316d759f3875f95761c89bc4ca2c))
+* **core:** repair stored config and strip unsafe props ([3874510](https://github.com/formality-ui/formality/commit/387451025c49ae64bdf305234fd3eab1142a4fbc))
+* **react:** add value store, field registry and live views ([17005c1](https://github.com/formality-ui/formality/commit/17005c1c35e528e45c68f1ba962ab8df5098e024))
+
 # [0.4.0](https://github.com/formality-ui/formality/compare/v0.3.0...v0.4.0) (2026-07-15)
 
 
