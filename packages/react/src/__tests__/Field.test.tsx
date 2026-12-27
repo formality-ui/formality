@@ -1271,17 +1271,7 @@ describe("Field", () => {
       expect(screen.getByTestId("target")).toBeDisabled();
     });
 
-    it.skip("should reference isDisabled matcher from other field", () => {
-      // KNOWN LIMITATION: isDisabled matcher requires two-pass evaluation with allFieldsConfig
-      // Field.tsx now passes allFieldsConfig to useConditions, which enables two-pass evaluation
-      // However, when multiple fields reference each other's isDisabled, it creates
-      // circular watch dependencies that cause infinite re-renders.
-      //
-      // To fix this, we would need to:
-      // 1. Prevent fields from subscribing to each other when conditions only use isDisabled
-      // 2. Or use a different subscription mechanism that doesn't trigger re-renders
-      //
-      // For now, this test documents the expected behavior when this limitation is resolved.
+    it("should reference isDisabled matcher from other field", () => {
       const config: FormFieldsConfig = {
         trigger: { type: "textField" },
         source: {
@@ -1311,20 +1301,7 @@ describe("Field", () => {
       expect(screen.getByTestId("target")).toBeDisabled();
     });
 
-    it.skip("should handle circular dependencies without infinite loops", async () => {
-      // KNOWN LIMITATION: Circular dependencies with isDisabled matcher cause infinite re-renders
-      // The two-pass evaluation in useConditions can compute disabled states correctly,
-      // but the React re-render cycle creates a circular watch dependency:
-      // - fieldA watches fieldB (due to condition)
-      // - fieldB watches fieldA (due to condition)
-      // - When fieldA changes, both re-render and re-compute disabled states
-      // - The re-computed disabled states might trigger more re-renders
-      //
-      // To fix this, we would need to prevent circular watch dependencies or use a
-      // different mechanism for isDisabled matcher that doesn't create watch cycles.
-      //
-      // The iterative evaluation in useConditions helps converge to a stable state,
-      // but it doesn't prevent the React-level infinite re-render loop.
+    it("should handle circular dependencies without infinite loops", async () => {
       const user = userEvent.setup();
       const config: FormFieldsConfig = {
         fieldA: {
@@ -1350,34 +1327,17 @@ describe("Field", () => {
       expect(screen.getByTestId("fieldA")).not.toBeDisabled();
       expect(screen.getByTestId("fieldB")).not.toBeDisabled();
 
-      // Type in fieldA (makes it truthy/disabled check)
+      // Typing disables nobody: each rule asks whether the OTHER is disabled
       await user.type(screen.getByTestId("fieldA"), "test");
-
-      // fieldB becomes disabled (fieldA is truthy/disabled check)
-      await waitFor(() => {
-        expect(screen.getByTestId("fieldB")).toBeDisabled();
-      });
-
-      // fieldA stays enabled (fieldB is disabled, which is falsy for truthy check)
+      expect(screen.getByTestId("fieldA")).toHaveValue("test");
       expect(screen.getByTestId("fieldA")).not.toBeDisabled();
+      expect(screen.getByTestId("fieldB")).not.toBeDisabled();
 
       // No infinite loop - test completes without timeout
     });
 
     describe("two-field isDisabled conditions", () => {
-      it.skip("should disable result when both source fields are disabled", () => {
-        // KNOWN LIMITATION: Top-level isDisabled with object when requires disabled states
-        // to be propagated through fieldStates in condition evaluation.
-        //
-        // The core package tests verify this works correctly at the evaluation level.
-        // However, the React integration has a limitation where config-level disabled
-        // states are not included in the fieldStates used for condition evaluation.
-        //
-        // To fix this, we would need to:
-        // 1. Include config-level disabled in Pass 2 fieldStates computation
-        // 2. Or use a different mechanism to propagate disabled states for condition evaluation
-        //
-        // For now, this test documents the expected behavior when this limitation is resolved.
+      it("should disable result when both source fields are disabled", () => {
         const config: FormFieldsConfig = {
           field1: { type: "textField", disabled: true },
           field2: { type: "textField", disabled: true },
@@ -1411,10 +1371,6 @@ describe("Field", () => {
       });
 
       it("should not disable result when only one source field is disabled", () => {
-        // NOTE: this case passes today. The isDisabled field-state matcher is
-        // not propagated into fieldStates for condition evaluation (see the
-        // KNOWN LIMITATION notes on the sibling tests), so the `isDisabled`
-        // predicate never matches and `result` correctly stays enabled.
         const config: FormFieldsConfig = {
           field1: { type: "textField", disabled: true },
           field2: { type: "textField", disabled: false },
@@ -1447,8 +1403,7 @@ describe("Field", () => {
         expect(screen.getByTestId("result")).not.toBeDisabled();
       });
 
-      it.skip("should re-evaluate when source field disabled states change", async () => {
-        // KNOWN LIMITATION: Same as above - JSX prop disabled not propagated to fieldStates
+      it("should re-evaluate when source field disabled states change", async () => {
         const config: FormFieldsConfig = {
           field1: { type: "textField" },
           field2: { type: "textField" },
@@ -1495,8 +1450,7 @@ describe("Field", () => {
         });
       });
 
-      it.skip("should work with field state matchers in object when", () => {
-        // KNOWN LIMITATION: Same as above - config-level disabled not propagated to fieldStates
+      it("should work with field state matchers in object when", () => {
         const config: FormFieldsConfig = {
           field1: { type: "textField", disabled: true },
           field2: { type: "textField", disabled: true },

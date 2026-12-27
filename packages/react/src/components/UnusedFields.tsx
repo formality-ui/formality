@@ -1,9 +1,10 @@
 // @formality-ui/react - UnusedFields Component
 // Renders fields declared in config but not explicitly rendered
 
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useReducer, useRef } from "react";
 import { sortFieldsByOrder } from "@formality-ui/core";
 import { useFormContext } from "../context/FormContext";
+import { useFormInternals } from "../context/FormInternals";
 import { Field } from "./Field";
 
 /**
@@ -52,7 +53,29 @@ export interface UnusedFieldsProps {
  * ```
  */
 export function UnusedFields({ children }: UnusedFieldsProps): JSX.Element {
-  const { unusedFields, config } = useFormContext();
+  const { config } = useFormContext();
+  const { registry } = useFormInternals();
+  const [, render] = useReducer((n: number) => n + 1, 0);
+
+  // Fields drawn before this component are already known during the very first
+  // render, so they are not drawn twice (this includes server rendering).
+  const current = Object.keys(config).filter(
+    (name) => !registry.isDeclared(name),
+  );
+  const drawn = useRef(current);
+  if (current.join("\0") !== drawn.current.join("\0")) drawn.current = current;
+  const unusedFields = drawn.current;
+
+  useEffect(() => {
+    const check = () => {
+      const now = Object.keys(config).filter(
+        (name) => !registry.isDeclared(name),
+      );
+      if (now.join("\0") !== drawn.current.join("\0")) render();
+    };
+    check();
+    return registry.subscribe(check);
+  }, [registry, config]);
 
   // Sort unused fields by order property (PRD Section 15)
   const sortedFields = useMemo(() => {

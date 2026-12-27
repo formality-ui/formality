@@ -2437,6 +2437,10 @@ const type =
   "textField"; // Default fallback
 ```
 
+A type that is registered neither in the provider's `inputs` nor in
+`FormConfig.inputs` (or has no `component`) renders as `textField`, with a
+development-only `console.warn` naming the field and the type.
+
 ### 6.3 InputConfig Properties
 
 #### 6.3.1 component (Required)
@@ -3758,6 +3762,12 @@ When `autoSave={true}`:
    the triggering edit); for `'onChange'`/`'onTouched'`/`'all'` this matches
    the expected change-time feedback.
 
+6. Saves never overlap. An edit that a save did not carry (made meanwhile, or
+   the save failed) stays pending and goes out with the next one.
+7. When the form unmounts, or shows a record with another id, a pending edit is
+   validated and saved at once.
+8. A rejected `onSubmit` is passed to `onAutoSaveError`, or logged.
+
 ### 11.2 Implementation
 
 ```typescript
@@ -5068,11 +5078,13 @@ registerWatcherSetter("fieldA", setWatchers);
 
 **Scenario**: Field A subscribes to Field B, Field B subscribes to Field A.
 
-**Behavior**: Both fields watch each other, causing infinite render loop.
+**Behavior**: Watching each other is fine as long as the values settle.
 
-**Prevention**: None built-in. Developers must avoid circular subscriptions in config.
+**Prevention**: A `set`/`selectSet` rule that keeps changing its own input is
+stopped after 20 runs; the field gets back the value it had. Two fields that ask
+whether the other is disabled count each other as enabled.
 
-**Detection**: React will error with "Maximum update depth exceeded".
+**Detection**: A console error names the field.
 
 ### 18.3 Condition Set Value vs User Input
 
@@ -5085,6 +5097,8 @@ registerWatcherSetter("fieldA", setWatchers);
 3. Condition triggers again → field value = 'default' (overwrites user input)
 
 **Why**: Conditions evaluate on every watched field change, always applying their actions.
+
+**On open**: Rules also apply when the form opens and when a new `record` arrives, so they win over the saved value.
 
 **Solution**: Use conditions carefully. If you want to set an initial value but allow user override, use `defaultValues` instead of condition `set`.
 
@@ -5126,6 +5140,7 @@ Different field types use different "empty" values:
 **Behavior**:
 
 - Submit triggers immediate validation (ignores debounce)
+- The waiting auto-save is cancelled, so "abc" is submitted once
 - If valid, submits "abc"
 
 ### 18.7 Record vs Form Values

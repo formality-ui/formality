@@ -2,15 +2,17 @@
 // Evaluates selectProps against current field values
 
 import { useMemo } from "react";
-import { useWatch } from "react-hook-form";
 import {
   evaluateDescriptor,
   buildFieldContext,
+  stripUnsafeProps,
   type FormState,
 } from "@formality-ui/core";
 import type { SelectValue } from "@formality-ui/core";
 import { useFormContext } from "../context/FormContext";
 import { useInferredInputs } from "./useInferredInputs";
+import { useFieldValues } from "./useFieldValues";
+import { useStable } from "./useStable";
 import { makeProxyState } from "../utils/makeProxyState";
 
 /**
@@ -129,11 +131,7 @@ export function usePropsEvaluation(
     subscribesTo,
   });
 
-  // Watch inferred fields (only subscribe if there are fields to watch)
-  const watchedValues = useWatch({
-    control: methods.control,
-    name: watchFields.length > 0 ? (watchFields as any) : [],
-  });
+  const watchedValues = useFieldValues(watchFields);
 
   // Build form state for evaluation (needed for function-based selectProps)
   // CRITICAL: Only build state for watched fields to maintain performance isolation
@@ -142,33 +140,18 @@ export function usePropsEvaluation(
     // This prevents subscribing to the entire form state
     const fields: Record<string, any> = {};
 
-    if (watchFields.length > 0) {
-      // useWatch returns an array when given an array of field names
-      // useWatch({ name: ["f1"] }) → [v1]
-      // useWatch({ name: ["f1", "f2"] }) → [v1, v2]
-      const values = Array.isArray(watchedValues)
-        ? watchFields.reduce(
-            (acc, field, i) => {
-              acc[field] = watchedValues[i];
-              return acc;
-            },
-            {} as Record<string, unknown>,
-          )
-        : (watchedValues as Record<string, unknown>);
-
-      watchFields.forEach((name) => {
-        // Create minimal proxy state with just the value
-        // We don't need isTouched/isDirty/error for selectProps evaluation
-        fields[name] = makeProxyState({
-          value: values[name],
-          isTouched: false,
-          isDirty: false,
-          isValidating: false,
-          error: undefined,
-          invalid: false,
-        });
+    watchFields.forEach((name, i) => {
+      // Create minimal proxy state with just the value
+      // We don't need isTouched/isDirty/error for selectProps evaluation
+      fields[name] = makeProxyState({
+        value: watchedValues[i],
+        isTouched: false,
+        isDirty: false,
+        isValidating: false,
+        error: undefined,
+        invalid: false,
       });
-    }
+    });
 
     return {
       fields,
@@ -185,79 +168,28 @@ export function usePropsEvaluation(
     // Only depends on watchFields and watchedValues - NOT the entire form state
   }, [watchFields, watchedValues, record]);
 
-  // Evaluate props: evaluate ALL three layers separately for mergeFieldProps
-  return useMemo(() => {
-    // Step 1: Evaluate providerDefaultFieldProps (lowest priority, layer 7)
-    let providerResult: Record<string, unknown> = {};
-    if (providerDefaultFieldProps) {
-      // Handle function providerDefaultFieldProps
-      if (typeof providerDefaultFieldProps === "function") {
-        providerResult =
-          (providerDefaultFieldProps(formState, methods) as Record<
-            string,
-            unknown
-          >) ?? {};
-      } else {
-        // Build evaluation context
-        const context = buildFieldContext(formState, fieldName);
-
-        // Evaluate descriptor (string expression, object with expressions, or array)
-        providerResult =
-          (evaluateDescriptor(providerDefaultFieldProps, context) as Record<
-            string,
-            unknown
-          >) ?? {};
-      }
-    }
-
-    // Step 2: Evaluate formDefaultFieldProps (medium priority, layer 5)
-    let formResult: Record<string, unknown> = {};
-    if (formDefaultFieldProps) {
-      // Handle function formDefaultFieldProps
-      if (typeof formDefaultFieldProps === "function") {
-        formResult =
-          (formDefaultFieldProps(formState, methods) as Record<
-            string,
-            unknown
-          >) ?? {};
-      } else {
-        // Build evaluation context
-        const context = buildFieldContext(formState, fieldName);
-
-        // Evaluate descriptor (string expression, object with expressions, or array)
-        formResult =
-          (evaluateDescriptor(formDefaultFieldProps, context) as Record<
-            string,
-            unknown
-          >) ?? {};
-      }
-    }
-
-    // Step 3: Evaluate selectProps (highest priority, layer 2)
-    let fieldResult: Record<string, unknown> = {};
-    if (selectProps) {
-      // Handle function selectProps
-      if (typeof selectProps === "function") {
-        fieldResult =
-          (selectProps(formState, methods) as Record<string, unknown>) ?? {};
-      } else {
-        // Build evaluation context
-        const context = buildFieldContext(formState, fieldName);
-
-        // Evaluate descriptor (string expression, object with expressions, or array)
-        fieldResult =
-          (evaluateDescriptor(selectProps, context) as Record<
-            string,
-            unknown
-          >) ?? {};
-      }
-    }
-
-    // Step 4: Return all three results for mergeFieldProps to handle priority
+  // Evaluate each layer separately; mergeFieldProps applies the priorities.
+  const result = useMemo(() => {
+    const evaluateLayer = (
+      source: SelectValue | undefined,
+    ): Record<string, unknown> => {
+      if (!source) return {};
+      const evaluated =
+        typeof source === "function"
+          ? source(formState, methods)
+          : // Expressions can come from stored config; functions are code.
+            stripUnsafeProps(
+              evaluateDescriptor(
+                source,
+                buildFieldContext(formState, fieldName),
+              ),
+            );
+      return (evaluated as Record<string, unknown> | null | undefined) ?? {};
+    };
     return {
-      providerSelectProps: providerResult,
-      formSelectProps: formResult,
-      fieldSelectProps: fieldResult,
+      providerSelectProps: evaluateLayer(providerDefaultFieldProps),
+      formSelectProps: evaluateLayer(formDefaultFieldProps),
+      fieldSelectProps: evaluateLayer(selectProps),
     };
   }, [
     providerDefaultFieldProps,
@@ -267,4 +199,7 @@ export function usePropsEvaluation(
     methods,
     fieldName,
   ]);
+
+  // Same content, same reference: the input does not re-render for nothing.
+  return useStable(result);
 }

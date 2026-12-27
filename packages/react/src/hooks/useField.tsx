@@ -5,7 +5,7 @@ import {
   useMemo,
   useCallback,
   useEffect,
-  useState,
+  useReducer,
   useRef,
   createElement,
   type ReactNode,
@@ -13,12 +13,12 @@ import {
 } from "react";
 import {
   Controller,
-  useWatch,
   type ControllerFieldState,
   type UseFormStateReturn,
   type FieldValues,
 } from "react-hook-form";
 import {
+  mergeInputConfigs,
   resolveInputConfig,
   mergeFieldProps,
   resolveLabel,
@@ -27,18 +27,77 @@ import {
   runValidator,
   resolveErrorMessage,
   resolveFieldOverType,
+  createErrorMessages,
+  isSameValue,
 } from "@formality-ui/core";
-import type { FieldConfig, InputConfig } from "@formality-ui/core";
+import type {
+  FieldConfig,
+  InputConfig,
+  ValidatorSpec,
+} from "@formality-ui/core";
 import type { FormalityFieldComponentProps } from "../overlays";
 import { useFormContext } from "../context/FormContext";
+import { useFormInternals } from "../context/FormInternals";
 import { useConfigContext } from "../context/ConfigContext";
 import { useGroupContext } from "../context/GroupContext";
 import { useConditions } from "../hooks/useConditions";
 import { usePropsEvaluation } from "../hooks/usePropsEvaluation";
 import { useInferredInputs } from "../hooks/useInferredInputs";
 import { useSubscriptions } from "../hooks/useSubscriptions";
+import { useFieldValues } from "../hooks/useFieldValues";
 import { makeProxyState } from "../utils/makeProxyState";
-import type { CustomFieldState, WatcherSetterFn } from "../types";
+import { decodeFormState } from "../utils/fieldKeys";
+import { isShallowEqual, nextLiveView, type LiveView } from "../utils/liveView";
+import type { CustomFieldState } from "../types";
+
+/** Drawn when neither the field's type nor `textField` can be drawn. */
+const BARE_INPUT: InputConfig = { component: "input", defaultValue: "" };
+
+const NO_CONDITIONS: NonNullable<FieldConfig["conditions"]> = [];
+const NO_NAMES: string[] = [];
+const NO_FIELD: FieldConfig = {};
+
+/** Can React draw this? (function, tag name, or memo/forwardRef object) */
+const isDrawable = (component: unknown): boolean =>
+  typeof component === "function" ||
+  (typeof component === "string" && component !== "") ||
+  (typeof component === "object" &&
+    component !== null &&
+    "$$typeof" in component);
+
+const ownEntry = <T,>(
+  source: Record<string, T> | undefined,
+  key: string,
+): T | undefined =>
+  source && Object.prototype.hasOwnProperty.call(source, key)
+    ? source[key]
+    : undefined;
+
+/**
+ * How often a rule may set the same field without anyone typing. Chains of
+ * rules need a handful; rules that feed each other would never stop.
+ */
+const MAX_RULE_RUNS = 20;
+/** A pause this long means the runs are not one runaway chain. */
+const RULE_RUN_PAUSE_MS = 1000;
+
+const isSameList = (a: unknown[] | undefined, b: unknown[]) =>
+  a !== undefined &&
+  a.length === b.length &&
+  a.every((v, i) => Object.is(v, b[i]));
+
+function useShallowStable<T extends Record<string, unknown>>(value: T): T {
+  const ref = useRef(value);
+  if (!isShallowEqual(ref.current, value)) ref.current = value;
+  return ref.current;
+}
+
+/** One decoded form state per view, so its identity follows the view's. */
+const decodedViews = new WeakMap<object, object>();
+function decodedView<T extends object>(view: T): T {
+  if (!decodedViews.has(view)) decodedViews.set(view, decodeFormState(view));
+  return decodedViews.get(view) as T;
+}
 
 /**
  * Parameters for {@link useField}.
@@ -235,53 +294,98 @@ export function useField<TName extends string = string>({
     changeField,
     setFieldValidating,
   } = useFormContext();
+  const { keyOf, epoch, onReset, registry } = useFormInternals();
+  const restPropsStable = useShallowStable(restProps);
 
   const providerConfig = useConfigContext();
   const groupContext = useGroupContext();
 
+  // Other fields' `isDisabled` rules need to know this. Written while rendering,
+  // so that they are right the first time; later changes are announced.
+  const isGroupDisabled = groupContext.state.isDisabled;
+  registry.setOuterDisabled(name, {
+    prop: disabledProp,
+    group: isGroupDisabled,
+  });
+  const isAnnounced = useRef(false);
+  useEffect(() => {
+    if (isAnnounced.current || disabledProp || isGroupDisabled) {
+      registry.notify();
+    }
+    isAnnounced.current = true;
+  }, [registry, disabledProp, isGroupDisabled]);
+
   // Get field config
-  const fieldConfig: FieldConfig = config[name] ?? {};
+  const fieldConfig: FieldConfig = ownEntry(config, name) ?? NO_FIELD;
 
   // Resolve type
-  const type = typeProp ?? fieldConfig.type ?? "textField";
+  const requestedType = typeProp ?? fieldConfig.type;
+  const type = requestedType ?? "textField";
 
   // Resolve input config (merge provider + form + prop)
-  const inputConfig = useMemo((): InputConfig => {
-    const formInputs =
-      typeof formConfig.inputs === "function"
-        ? formConfig.inputs(providerConfig.inputs)
-        : (formConfig.inputs ?? {});
+  const { inputConfig, isUnknownType } = useMemo(() => {
+    const mergedInputs = mergeInputConfigs(
+      providerConfig.inputs,
+      formConfig.inputs,
+    );
+    // inputConfig prop has highest priority
+    const withProp = (base: InputConfig): InputConfig =>
+      inputConfigProp ? ({ ...base, ...inputConfigProp } as InputConfig) : base;
 
-    // Merge provider inputs with form-level overrides
-    const mergedInputs: Record<string, InputConfig> = {
-      ...providerConfig.inputs,
-    };
-    for (const [key, override] of Object.entries(formInputs)) {
-      if (mergedInputs[key]) {
-        mergedInputs[key] = {
-          ...mergedInputs[key],
-          ...override,
-        } as InputConfig;
-      }
+    const own = ownEntry(mergedInputs, type);
+    if (own && isDrawable(withProp(own).component)) {
+      return { inputConfig: withProp(own), isUnknownType: false };
     }
 
-    const baseInputConfig = resolveInputConfig(type, mergedInputs) ?? {
-      component: "input",
-      defaultValue: "",
+    // The type is not registered, or has no component to draw: use the default
+    // text field.
+    const textField = resolveInputConfig("textField", mergedInputs);
+    return {
+      inputConfig: withProp(
+        textField && isDrawable(textField.component) ? textField : BARE_INPUT,
+      ),
+      isUnknownType: !inputConfigProp?.component,
     };
-
-    // Merge with inputConfig prop (prop has highest priority)
-    return inputConfigProp
-      ? ({ ...baseInputConfig, ...inputConfigProp } as InputConfig)
-      : baseInputConfig;
   }, [type, providerConfig.inputs, formConfig.inputs, inputConfigProp]);
+
+  // Warn (in development) when the requested type cannot be drawn. The ref
+  // keeps it to once per field and type across re-renders and StrictMode.
+  const warnedTypeRef = useRef<string>();
+  useEffect(() => {
+    if (
+      process.env.NODE_ENV !== "production" &&
+      isUnknownType &&
+      requestedType !== undefined &&
+      warnedTypeRef.current !== requestedType
+    ) {
+      warnedTypeRef.current = requestedType;
+      console.warn(
+        `Field: No input type "${requestedType}" with a component found for ` +
+          `field "${name}". Rendering the default text field instead. ` +
+          `Make sure to define it in the provider's inputs or in formConfig.inputs.`,
+      );
+    }
+  }, [isUnknownType, requestedType, name]);
 
   // === WATCHER STATE ===
 
-  const [watchers, setWatchers] = useState<Record<string, boolean>>({});
+  // Kept in a ref: only a consumer that reads `watchers` re-renders for it.
+  const watchersRef = useRef<Record<string, boolean>>({});
+  const watchersRead = useRef(false);
+  const [, renderForWatchers] = useReducer((n: number) => n + 1, 0);
+  const readWatchers = () => {
+    watchersRead.current = true;
+    return watchersRef.current;
+  };
 
   useEffect(() => {
-    registerWatcherSetter(name, setWatchers as WatcherSetterFn);
+    registerWatcherSetter(name, (update) => {
+      const before = watchersRef.current;
+      const next = typeof update === "function" ? update(before) : update;
+      if (isShallowEqual(before, next)) return;
+      watchersRef.current = next;
+      if (watchersRead.current) renderForWatchers();
+    });
     return () => unregisterWatcherSetter(name);
   }, [name, registerWatcherSetter, unregisterWatcherSetter]);
 
@@ -305,7 +409,7 @@ export function useField<TName extends string = string>({
   // === CONDITIONS ===
 
   const conditionResult = useConditions({
-    conditions: fieldConfig.conditions ?? [],
+    conditions: fieldConfig.conditions ?? NO_CONDITIONS,
     subscribesTo: fieldConfig.subscribesTo,
     props: { name },
     allFieldsConfig: config, // Pass all field configs for two-pass evaluation of disabled states
@@ -336,27 +440,93 @@ export function useField<TName extends string = string>({
     groupContext.state.setValue,
   ]);
 
-  useEffect(() => {
+  // Rules are also applied when the form opens (Form does so before the first
+  // render; this covers groups and fields that appear later).
+  const isSetBlank =
+    !effectiveSetValue.hasCondition || effectiveSetValue.value === undefined
+      ? conditionResult.isSetBlank === true
+      : false;
+  const isFirstRun = useRef(true);
+  const derivedRef = useRef<{ value: unknown } | null>(null);
+  const runsRef = useRef({
+    epoch: -1,
+    count: 0,
+    at: 0,
+    before: undefined as unknown,
+  });
+  const emptyValue = resolveFieldOverType(
+    fieldConfig.defaultValue,
+    inputConfig.defaultValue,
+  );
+
+  const applyRule = () => {
+    const opening = isFirstRun.current;
+    isFirstRun.current = false;
+    const currentValue = getValuesRef.current(name);
+    const put = (value: unknown) =>
+      // `methods` comes from the un-parameterized `useFormContext()`; the
+      // generic name is a string at runtime.
+      setValueRef.current(name as string, value, {
+        shouldValidate: !opening, // do not greet the user with errors
+        shouldDirty: true,
+        shouldTouch: false,
+      });
+
     if (
       effectiveSetValue.hasCondition &&
       effectiveSetValue.value !== undefined
     ) {
-      const currentValue = getValuesRef.current(name);
+      derivedRef.current = { value: effectiveSetValue.value };
       // Only update if the value is actually different to avoid infinite loops
-      if (currentValue !== effectiveSetValue.value) {
-        // `methods` comes from the un-parameterized `useFormContext()` (→
-        // UseFormReturn<FieldValues>), so setValue's name param is
-        // FieldPath<FieldValues> === string at runtime. Our generic `name: TName`
-        // (extends string) is structurally a string; cast for RHF's deep
-        // conditional type. See PRP P1.M1.T1.S2 gotchas.
-        setValueRef.current(name as string, effectiveSetValue.value, {
-          shouldValidate: true,
-          shouldDirty: true,
-          shouldTouch: false,
-        });
+      if (isSameValue(currentValue, effectiveSetValue.value)) return;
+
+      // Rules that feed each other never settle. Stop, and put back what was
+      // there, so a stored config cannot freeze the page.
+      const runs = runsRef.current;
+      const now = Date.now();
+      if (runs.epoch !== epoch.current || now - runs.at > RULE_RUN_PAUSE_MS) {
+        runs.epoch = epoch.current;
+        runs.count = 0;
+        runs.before = currentValue;
       }
+      runs.at = now;
+      runs.count++;
+      if (runs.count > MAX_RULE_RUNS) {
+        if (runs.count === MAX_RULE_RUNS + 1) {
+          console.error(
+            `[Formality] Field "${name}": its set/selectSet rule keeps ` +
+              `changing its own input. The rule was stopped.`,
+          );
+          put(runs.before);
+        }
+        return;
+      }
+      put(effectiveSetValue.value);
+    } else if (isSetBlank && derivedRef.current) {
+      // An operand was cleared, so the value this rule set is out of date.
+      const { value } = derivedRef.current;
+      derivedRef.current = null;
+      if (isSameValue(currentValue, value)) put(emptyValue);
     }
-  }, [effectiveSetValue.hasCondition, effectiveSetValue.value, name]);
+  };
+  const applyRuleRef = useRef(applyRule);
+  applyRuleRef.current = applyRule;
+  useEffect(
+    () => applyRuleRef.current(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- what a rule run depends on; a new empty value is no reason to run
+    [effectiveSetValue.hasCondition, effectiveSetValue.value, isSetBlank, name],
+  );
+
+  // New record: Form re-applies the fields' own rules, a group's set rule is
+  // only known here.
+  const hasGroupRule =
+    !conditionResult.hasSetCondition && groupContext.state.hasSetCondition;
+  useEffect(() => {
+    if (!hasGroupRule) return;
+    return onReset((kept) => {
+      if (!kept.has(name)) applyRuleRef.current();
+    });
+  }, [hasGroupRule, name, onReset]);
 
   // === PROPS EVALUATION ===
   //
@@ -428,12 +598,14 @@ export function useField<TName extends string = string>({
   ]);
 
   const isVisible = useMemo(() => {
-    // Resolution order: prop > config > condition > group > true
+    // Resolution order: hidden group > prop > config > condition > true
+    // A hidden group hides everything in it (§18.10), so a field in it must not
+    // stay registered: it could block submit without being seen.
+    if (!groupContext.state.isVisible) return false;
     if (hiddenProp !== undefined) return !hiddenProp;
     if (fieldConfig.hidden !== undefined) return !fieldConfig.hidden;
     if (conditionResult.hasVisibleCondition)
       return conditionResult.visible ?? true;
-    if (!groupContext.state.isVisible) return false;
     return true;
   }, [
     hiddenProp,
@@ -454,7 +626,7 @@ export function useField<TName extends string = string>({
       name,
       fieldConfig,
       fieldSelectProps,
-      restProps,
+      restPropsStable,
       providerSelectProps,
       formSelectProps,
     );
@@ -462,7 +634,7 @@ export function useField<TName extends string = string>({
     name,
     fieldConfig,
     fieldSelectProps,
-    restProps,
+    restPropsStable,
     providerSelectProps,
     formSelectProps,
   ]);
@@ -488,13 +660,10 @@ export function useField<TName extends string = string>({
     () =>
       passSubscriptionsEnabled && allSubscriptions.length > 0
         ? allSubscriptions
-        : [],
+        : NO_NAMES,
     [passSubscriptionsEnabled, allSubscriptions],
   );
-  const subscribedValues = useWatch({
-    control: methods.control,
-    name: subscribedWatchNames.length > 0 ? (subscribedWatchNames as any) : [],
-  });
+  const subscribedValues = useFieldValues(subscribedWatchNames);
 
   // Build the subscribed-state map (Record<name, CustomFieldState>).
   const subscribedState = useMemo(() => {
@@ -502,13 +671,10 @@ export function useField<TName extends string = string>({
       return undefined;
     }
     const result: Record<string, CustomFieldState> = {};
-    const values: unknown[] = Array.isArray(subscribedValues)
-      ? subscribedValues
-      : [subscribedValues];
     subscribedWatchNames.forEach((fieldName, i) => {
       const fs = methods.getFieldState(fieldName as any);
       result[fieldName] = makeProxyState({
-        value: values[i],
+        value: subscribedValues[i],
         isTouched: fs.isTouched,
         isDirty: fs.isDirty,
         isValidating: fs.isValidating,
@@ -527,12 +693,36 @@ export function useField<TName extends string = string>({
   // === VALIDATION ===
 
   const validationRules = useMemo(() => {
+    // `rules.validate` as React Hook Form defines it: a function or several.
+    const custom = fieldConfig.rules?.validate as
+      | ValidatorSpec
+      | Record<string, ValidatorSpec>
+      | null
+      | undefined;
+    const customChecks: ValidatorSpec[] = !custom
+      ? []
+      : typeof custom === "object" && !Array.isArray(custom)
+        ? Object.values(custom)
+        : [custom];
+
     return {
       ...fieldConfig.rules,
       validate: async (value: unknown) => {
         setFieldValidating(name, true);
 
         try {
+          for (const check of customChecks) {
+            const result = await runValidator(
+              check,
+              value,
+              methods.getValues(),
+              providerConfig.validators,
+            );
+            if (result === false || typeof result === "string") {
+              return resolveErrorMessage(result, providerConfig.errorMessages);
+            }
+          }
+
           // Field-level validator
           if (fieldConfig.validator) {
             const result = await runValidator(
@@ -594,23 +784,44 @@ export function useField<TName extends string = string>({
 
   // === CHANGE HANDLER ===
 
-  const handleChange = useCallback(
-    (onChange: (value: unknown) => void) => (newValue: unknown) => {
-      // Parse value
-      const parsedValue = parse(
-        newValue,
-        effectiveParser,
-        providerConfig.parsers,
-      );
-
-      // Update form value
-      onChange(parsedValue);
-
-      // Notify subscribers
-      changeField(name, parsedValue, inputConfig);
-    },
-    [effectiveParser, providerConfig.parsers, changeField, name, inputConfig],
+  // The input gets handlers that never change identity; they call whatever the
+  // latest render stored here.
+  const handlersRef = useRef<{
+    change: (value: unknown) => void;
+    blur: () => void;
+  }>({ change: () => {}, blur: () => {} });
+  const onChange = useCallback(
+    (value: unknown) => handlersRef.current.change(value),
+    [],
   );
+  const onBlur = useCallback(() => handlersRef.current.blur(), []);
+
+  // One ref for the input's lifetime. Some React Hook Form versions make a new
+  // one after a reset; it is then handed the same element.
+  const elementRef = useRef<unknown>(null);
+  const attachRef = useRef<(element: unknown) => void>(() => {});
+  const inputRef = useCallback((element: unknown) => {
+    elementRef.current = element;
+    attachRef.current(element);
+  }, []);
+
+  /** Text for errors that come without one (`required: true`). */
+  const defaultMessages = useMemo(
+    () => createErrorMessages(providerConfig.errorMessages),
+    [providerConfig.errorMessages],
+  );
+
+  // What the input was last drawn with. While that is unchanged, the same
+  // element is returned and React skips the input.
+  const drawnRef = useRef<{
+    element: React.ReactElement;
+    props: Record<string, unknown>;
+    parts: unknown[];
+  }>();
+  const fieldViewRef = useRef<LiveView<ControllerFieldState>>();
+  const formViewRef = useRef<LiveView<UseFormStateReturn<FieldValues>>>();
+  const ownStateRef = useRef<LiveView<CustomFieldState>>();
+  const formattedRef = useRef<{ parts: unknown[]; result: unknown }>();
 
   // === CONTRACT REFS ===
   //
@@ -639,15 +850,57 @@ export function useField<TName extends string = string>({
   const renderedField: ReactNode = isVisible ? (
     <Controller
       control={methods.control}
-      name={name}
+      name={keyOf(name)}
       rules={validationRules}
-      render={({ field, fieldState, formState }) => {
+      render={({
+        field,
+        fieldState: rawFieldState,
+        formState: rawFormState,
+      }) => {
+        const fieldView = nextLiveView(fieldViewRef.current, rawFieldState);
+        fieldViewRef.current = fieldView;
+        const fieldState = fieldView.view;
+        const formView = nextLiveView(formViewRef.current, rawFormState, true);
+        formViewRef.current = formView;
+        const formState = decodedView(formView.view);
+
+        handlersRef.current = {
+          change: (newValue) => {
+            const parsedValue = parse(
+              newValue,
+              effectiveParser,
+              providerConfig.parsers,
+            );
+            field.onChange(parsedValue);
+            changeField(name, parsedValue, inputConfig);
+          },
+          blur: field.onBlur,
+        };
+        if (attachRef.current !== field.ref) {
+          attachRef.current = field.ref;
+          queueMicrotask(() => {
+            if (elementRef.current) attachRef.current(elementRef.current);
+          });
+        }
+
         // Format value for display
-        const formattedValue = format(
+        // (a formatter may build a new object each time, so reuse its result)
+        const formatParts = [
           field.value,
           effectiveFormatter,
           providerConfig.formatters,
-        );
+        ];
+        if (!isSameList(formattedRef.current?.parts, formatParts)) {
+          formattedRef.current = {
+            parts: formatParts,
+            result: format(
+              field.value,
+              effectiveFormatter,
+              providerConfig.formatters,
+            ),
+          };
+        }
+        const formattedValue = formattedRef.current!.result;
 
         // === STATE INJECTION (provideState / passSubscriptions) ===
         //
@@ -665,15 +918,22 @@ export function useField<TName extends string = string>({
         // children always receive `formState` (below).
         const stateInjection: Record<string, unknown> = {};
         if (provideStateEnabled) {
-          stateInjection[providerConfig.defaultSubscriptionPropName] =
-            makeProxyState({
-              value: field.value,
-              isTouched: fieldState.isTouched,
-              isDirty: fieldState.isDirty,
-              isValidating: fieldState.isValidating,
-              error: fieldState.error as CustomFieldState["error"],
-              invalid: fieldState.invalid,
+          const source = { value: field.value } as CustomFieldState;
+          for (const key of [
+            "isTouched",
+            "isDirty",
+            "isValidating",
+            "error",
+            "invalid",
+          ] as const) {
+            Object.defineProperty(source, key, {
+              enumerable: true,
+              get: () => rawFieldState[key],
             });
+          }
+          ownStateRef.current = nextLiveView(ownStateRef.current, source);
+          stateInjection[providerConfig.defaultSubscriptionPropName] =
+            ownStateRef.current.view;
         }
         if (passSubscriptionsEnabled && subscribedState) {
           const subsPropName =
@@ -697,16 +957,20 @@ export function useField<TName extends string = string>({
           inputProps: inputConfig.props,
           fieldConfigProps: fieldConfig.props,
           selectProps: fieldSelectProps,
-          componentProps: restProps,
+          componentProps: restPropsStable,
           coreProps: {
             name,
             label,
             disabled: isDisabled,
-            error: fieldState.error?.message,
+            error:
+              rawFieldState.error &&
+              (rawFieldState.error.message ||
+                defaultMessages[rawFieldState.error.type as string] ||
+                defaultMessages.invalid),
             [inputConfig.inputFieldProp ?? "value"]: formattedValue,
-            onChange: handleChange(field.onChange),
-            onBlur: field.onBlur,
-            forwardRef: field.ref,
+            onChange,
+            onBlur,
+            forwardRef: inputRef,
             ...stateInjection,
           },
         });
@@ -741,12 +1005,33 @@ export function useField<TName extends string = string>({
         // Render through template if present
         const template =
           inputConfig.template ??
-          providerConfig.inputTemplates[type] ??
+          ownEntry(providerConfig.inputTemplates, type) ??
           providerConfig.defaultInputTemplate;
 
         const TemplateComponent = template as
           | React.ComponentType<any>
           | undefined;
+
+        const previous = drawnRef.current;
+        const parts = [
+          Component,
+          TemplateComponent,
+          fieldState,
+          formState,
+          children,
+          watchersRead.current ? watchersRef.current : null,
+        ];
+        if (
+          previous &&
+          isShallowEqual(previous.props, finalProps) &&
+          isSameList(previous.parts, parts)
+        ) {
+          return previous.element;
+        }
+        const draw = (element: React.ReactElement) => {
+          drawnRef.current = { element, props: finalProps, parts };
+          return element;
+        };
 
         let renderedFieldEl: React.ReactElement;
         if (TemplateComponent) {
@@ -782,6 +1067,10 @@ export function useField<TName extends string = string>({
               strippedHostProps[key] = value;
             }
           }
+          // React refuses children on these, and would take the page down.
+          if (inputConfig.component === "input") {
+            delete strippedHostProps.children;
+          }
           renderedFieldEl = createElement(inputConfig.component as string, {
             ...strippedHostProps,
             ref: (finalProps as Record<string, unknown>)
@@ -798,14 +1087,16 @@ export function useField<TName extends string = string>({
             fieldState,
             renderedField: renderedFieldEl,
             fieldProps: finalProps,
-            watchers,
+            get watchers() {
+              return readWatchers();
+            },
             formState,
           });
           // Ensure we return a valid ReactElement
-          return <>{result}</>;
+          return draw(<>{result}</>);
         }
 
-        return renderedFieldEl as React.ReactElement;
+        return draw(renderedFieldEl);
       }}
     />
   ) : null;
@@ -814,7 +1105,9 @@ export function useField<TName extends string = string>({
     fieldState: fieldStateRef.current,
     renderedField,
     fieldProps: fieldPropsRef.current,
-    watchers,
+    get watchers() {
+      return readWatchers();
+    },
     formState: formStateRef.current,
   };
 }

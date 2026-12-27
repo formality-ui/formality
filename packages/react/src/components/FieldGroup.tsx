@@ -1,7 +1,7 @@
 // @formality-ui/react - FieldGroup Component
 // Groups fields with shared conditions and state propagation
 
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import type { GroupConfig } from "@formality-ui/core";
 import { useFormContext } from "../context/FormContext";
 import {
@@ -12,6 +12,8 @@ import {
 } from "../context/GroupContext";
 import { useConditions } from "../hooks/useConditions";
 import { useInferredInputs } from "../hooks/useInferredInputs";
+
+const EMPTY_GROUP: GroupConfig = { conditions: [], subscribesTo: [] };
 
 /**
  * FieldGroup component props
@@ -60,22 +62,27 @@ export interface FieldGroupProps {
  * ```
  */
 export function FieldGroup({ name, children }: FieldGroupProps): JSX.Element {
-  const { formConfig } = useFormContext();
+  const { config, formConfig } = useFormContext();
   const parentContext = useGroupContext();
 
   // Get group config
-  const groupConfig: GroupConfig = formConfig.groups?.[name] ?? {
-    conditions: [],
-    subscribesTo: [],
-  };
+  const groups = formConfig.groups;
+  const own =
+    groups && Object.prototype.hasOwnProperty.call(groups, name)
+      ? groups[name]
+      : undefined;
+  const groupConfig: GroupConfig = own ?? EMPTY_GROUP;
 
   // Warn if group config not found (in development)
-  if (process.env.NODE_ENV !== "production" && !formConfig.groups?.[name]) {
-    console.warn(
-      `FieldGroup: No config found for group "${name}". ` +
-        `Make sure to define it in formConfig.groups.`,
-    );
-  }
+  const isMissing = !own;
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "production" && isMissing) {
+      console.warn(
+        `FieldGroup: No config found for group "${name}". ` +
+          `Make sure to define it in formConfig.groups.`,
+      );
+    }
+  }, [isMissing, name]);
 
   // Infer fields from conditions
   const inferredInputs = useInferredInputs({
@@ -87,6 +94,7 @@ export function FieldGroup({ name, children }: FieldGroupProps): JSX.Element {
   const conditionResult = useConditions({
     conditions: groupConfig.conditions ?? [],
     subscribesTo: groupConfig.subscribesTo,
+    allFieldsConfig: config,
   });
 
   // Merge with parent context state

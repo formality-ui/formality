@@ -77,12 +77,7 @@ describe("useFormState", () => {
       });
 
       expect(result.current.fields.x).toBeDefined();
-      // The hook normalizes fieldNames to an array (Array.isArray ? array : [name])
-      // before passing to useWatch, so useWatch always sees an array name and
-      // returns an array. The hook then wraps single-length results again
-      // (`fieldNames.length === 1 ? [watchedValues] : watchedValues`), so the
-      // single-name field value is the watched array ["hello"].
-      expect(result.current.fields.x.value).toEqual(["hello"]);
+      expect(result.current.fields.x.value).toBe("hello");
 
       // Each field is a proxy per makeProxyState — its inner properties
       // (value, isTouched, ...) are lazy getters, mirroring makeProxyState.test.ts

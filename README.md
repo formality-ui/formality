@@ -354,13 +354,15 @@ conditions: [
 > Note also that `is` short-circuits matcher evaluation — `truthy` is never
 > consulted once `is` is present.
 
-> **⚠️ `isDisabled` limitation (React adapter)** — cross-field `isDisabled`
-> matching is currently non-functional in the React adapter because the
-> disabled-state map is intentionally excluded from reactive subscriptions
-> to avoid circular re-render loops. See
-> [`packages/react/KNOWN_ISSUES.md`](packages/react/KNOWN_ISSUES.md) for
-> details and workarounds (value-based conditions, an explicit `disabled`
-> prop, or `selectProps: { disabled: '...' }`).
+> **Field state** — `isDisabled` sees every way a field can be disabled: its
+> config, its rules, its group and a `disabled` prop. With an object `when`,
+> `{ when: { a: {}, b: {} }, isDisabled: true }` asks it of every listed field.
+> If two fields each ask whether the other is disabled, neither becomes so.
+
+> **Mistakes** — a rule with a word Formality does not know (`equals`, `eq`) is
+> skipped, and unset (`null`) columns of a stored rule are ignored. In
+> development the console names the field, also when a rule refers to a field
+> that does not exist.
 
 ---
 
@@ -415,6 +417,14 @@ fullName: {
   ],
 }
 ```
+
+Rules also run when the form opens, so a derived value is there in the first
+render and wins over the value in `record`. Use `defaultValue` for a starting
+value that the user may change. When a value the expression needs is cleared,
+the derived value is cleared too.
+
+Rules that keep changing their own input (`n` set to `n + 1`) are stopped after
+20 runs, with a console error.
 
 Cascading updates work automatically. If field A derives from B, and B derives from C, changing C propagates through the entire chain.
 
@@ -539,6 +549,29 @@ const inputs = {
   switch: { component: Switch, debounce: false },
 };
 ```
+
+- Saves go out one at a time, so an older value never lands last.
+- An edit still waiting when the form unmounts is saved, if it is valid.
+- Pressing Save replaces the waiting auto-save.
+- When `onSubmit` throws, `onAutoSaveError` is called (without it, the error is
+  logged). The edit goes out again with the next save.
+
+---
+
+## New `record` or `config`
+
+When `record` changes, fields the user has edited keep their value and all others
+take the new one. A record with a different `id` (or `_id`) is another record:
+its values replace everything, after a waiting auto-save has gone out for the old
+one. Records without an id cannot be told apart, so an edited field takes the new
+value if that field changed in `record`. Give the form a `key` to start it afresh.
+
+## Rendering
+
+Each input renders once when the form opens, and afterwards only when its own
+value, error, props or rule outcomes change. Inline `config`, `record` and
+handlers are fine. A render function as `children` runs again when form state it
+reads changes; the inputs inside it do not.
 
 ---
 

@@ -2,11 +2,16 @@
 // Custom hook wrapping RHF's useWatch with proxy optimization
 // CRITICAL: This hook is designed for ISOLATED field subscriptions
 
-import { useMemo } from "react";
-import { useWatch, useFormContext as useRHFFormContext } from "react-hook-form";
+import { useContext, useMemo } from "react";
+import { useFormContext as useRHFFormContext } from "react-hook-form";
 import type { FieldValues } from "react-hook-form";
 import { makeProxyState } from "../utils/makeProxyState";
 import { useFormContext as useFormalityFormContext } from "../context/FormContext";
+import { FormInternalsContext } from "../context/FormInternals";
+import { createKeyOf } from "../utils/fieldKeys";
+import { createValueStore } from "../utils/valueStore";
+import { useStoreValues } from "./useFieldValues";
+import { useStable } from "./useStable";
 import type { CustomFieldState, IsolatedFormState } from "../types";
 
 /**
@@ -69,15 +74,22 @@ export function useFormState<TFieldValues extends FieldValues = FieldValues>(
   }
 
   // Determine field names to track - MUST be explicitly specified
-  const fieldNames = useMemo(() => {
-    return Array.isArray(options.name) ? options.name : [options.name];
-  }, [options.name]);
+  const fieldNames = useStable(
+    Array.isArray(options.name) ? options.name : [options.name],
+  );
 
-  // Watch ONLY specified field values via useWatch (isolated subscription)
-  const watchedValues = useWatch({
-    control: rhfContext.control,
-    name: fieldNames as any,
-  });
+  // Watch ONLY specified field values (isolated subscription). Outside a
+  // Formality Form there is no shared store, so one is made here.
+  const internals = useContext(FormInternalsContext);
+  const source = useMemo(
+    () =>
+      internals ?? {
+        store: createValueStore(rhfContext as any),
+        keyOf: createKeyOf({}),
+      },
+    [internals, rhfContext],
+  );
+  const watchedValues = useStoreValues(fieldNames, source);
 
   // Build proxy-wrapped field states for watched fields ONLY
   // CRITICAL: We do NOT call getFieldState which would subscribe to form state
@@ -88,12 +100,8 @@ export function useFormState<TFieldValues extends FieldValues = FieldValues>(
       return result;
     }
 
-    // Handle single field vs multiple fields
-    const values =
-      fieldNames.length === 1 ? [watchedValues] : (watchedValues as unknown[]);
-
     fieldNames.forEach((name, index) => {
-      const value = values[index];
+      const value = watchedValues[index];
 
       // Create minimal proxy state with just the value
       // We intentionally do NOT access isTouched/isDirty/error from rhfFormState

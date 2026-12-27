@@ -1,7 +1,7 @@
 // @formality-ui/react - Field Component
 // Thin wrapper over `useField` (RHF Controller integration lives in the hook)
 
-import { useEffect, type ReactNode } from "react";
+import { memo, useEffect, type ReactNode } from "react";
 import type {
   ControllerFieldState,
   UseFormStateReturn,
@@ -9,6 +9,7 @@ import type {
 } from "react-hook-form";
 import type { InputConfig } from "@formality-ui/core";
 import { useFormContext } from "../context/FormContext";
+import { useFormInternals } from "../context/FormInternals";
 import { useField } from "../hooks/useField";
 
 /**
@@ -102,6 +103,9 @@ export interface FieldRenderAPI {
  *   `unregisterField`, gated on `shouldRegister`) — contract bullet b; and
  * - delegating to `useField(params)` and returning its `renderedField`.
  *
+ * It is memoized: a parent that re-renders with the same props does not
+ * re-render the field.
+ *
  * @example
  * ```tsx
  * // Basic usage
@@ -120,7 +124,7 @@ export interface FieldRenderAPI {
  * </Field>
  * ```
  */
-export function Field<TName extends string = string>({
+function FieldInner<TName extends string = string>({
   name,
   type: typeProp,
   disabled: disabledProp,
@@ -131,6 +135,8 @@ export function Field<TName extends string = string>({
   ...restProps
 }: FieldProps<TName>): JSX.Element | null {
   const { registerField, unregisterField } = useFormContext();
+  const { registry } = useFormInternals();
+  registry.announce(name, shouldRegister);
 
   // === REGISTRATION === (owned by Field per contract bullet b)
   useEffect(() => {
@@ -153,3 +159,6 @@ export function Field<TName extends string = string>({
 
   return renderedField as JSX.Element | null;
 }
+
+export const Field = memo(FieldInner) as unknown as typeof FieldInner;
+(Field as { displayName?: string }).displayName = "Field";

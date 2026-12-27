@@ -135,6 +135,7 @@ Form container with React Hook Form integration.
 | `record` | `Record<string, any>` | Initial values |
 | `onSubmit` | `(values) => void` | Submit handler |
 | `autoSave` | `boolean` | Enable auto-save |
+| `onAutoSaveError` | `(error) => void` | Called when an auto-save fails; without it the error is logged |
 | `debounce` | `number \| false` | Auto-save debounce delay (ms); `false` submits immediately (no timer). Defaults to `1000` |
 
 **Render API:**
@@ -759,12 +760,7 @@ adapter with a real implementation — is in scope and must clear 90%. See
 
 ## Known Issues
 
-- **`isDisabled` condition matcher (React adapter)** — conditions using the
-  `isDisabled` field-state matcher do not currently evaluate correctly in the
-  React adapter because the `fieldStates` map intentionally omits the
-  `disabled` property (to avoid circular re-render dependencies). See
-  [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md) for the symptom, root cause, and a
-  value-based workaround.
+See [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md).
 
 ## License
 
