@@ -3,6 +3,7 @@
 // ZERO framework dependencies
 
 import type { FieldConfig } from "../types";
+import { isPlainObject } from "../utils";
 
 /**
  * Convert a camelCase or PascalCase field name to a human-readable label
@@ -43,6 +44,11 @@ export function humanizeLabel(fieldName: string): string {
   return words
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join(" ");
+}
+
+/** A label that can be shown: not empty (null) and not a data object. */
+function isLabel(value: unknown): boolean {
+  return value !== undefined && value !== null && !isPlainObject(value);
 }
 
 /**
@@ -99,38 +105,38 @@ export function resolveLabel(
   formSelectProps?: Record<string, unknown>,
 ): string {
   // Priority 1: Component prop
-  if (componentProps?.label !== undefined) {
-    return String(componentProps.label);
+  if (isLabel(componentProps?.label)) {
+    return String(componentProps?.label);
   }
 
   // Priority 2: Field config props.label
-  if (fieldConfig?.props?.label !== undefined) {
-    return String(fieldConfig.props.label);
+  if (isLabel(fieldConfig?.props?.label)) {
+    return String(fieldConfig?.props?.label);
   }
 
   // Priority 3: Evaluated selectProps.label
-  if (evaluatedSelectProps?.label !== undefined) {
-    return String(evaluatedSelectProps.label);
+  if (isLabel(evaluatedSelectProps?.label)) {
+    return String(evaluatedSelectProps?.label);
   }
 
   // Priority 4: Field config label
-  if (fieldConfig?.label !== undefined) {
-    return fieldConfig.label;
+  if (isLabel(fieldConfig?.label)) {
+    return fieldConfig?.label as string;
   }
 
   // Priority 5: Field config title (legacy alias)
-  if (fieldConfig?.title !== undefined) {
-    return fieldConfig.title;
+  if (isLabel(fieldConfig?.title)) {
+    return fieldConfig?.title as string;
   }
 
   // Priority 6: Evaluated form-level selectDefaultFieldProps.label (PRD §16.1)
-  if (formSelectProps?.label !== undefined) {
-    return String(formSelectProps.label);
+  if (isLabel(formSelectProps?.label)) {
+    return String(formSelectProps?.label);
   }
 
   // Priority 7: Evaluated provider-level selectDefaultFieldProps.label (§16.1)
-  if (providerSelectProps?.label !== undefined) {
-    return String(providerSelectProps.label);
+  if (isLabel(providerSelectProps?.label)) {
+    return String(providerSelectProps?.label);
   }
 
   // Priority 8: Auto-generate from field name

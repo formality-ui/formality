@@ -8,12 +8,14 @@ import type {
   FieldMatcher,
 } from "../types";
 import type { FormState, FieldState, FieldError } from "../types";
-import { evaluate, evaluateDescriptor } from "../expression/evaluate";
+import { evaluate, evaluateDescriptor, quietly } from "../expression/evaluate";
 import {
   buildEvaluationContext,
   unwrapFieldProxy,
 } from "../expression/context";
 import { inferFieldsFromDescriptor } from "../expression/infer";
+import { normalizeConditions } from "../config/normalize";
+import { isPlainObject, own } from "../utils";
 
 /**
  * Field state with metadata for expression evaluation
@@ -372,7 +374,8 @@ function evaluateConditionMatch(
 export function evaluateConditions(
   input: EvaluateConditionsInput,
 ): ConditionResult {
-  const { conditions, fieldValues, fieldStates, record, props } = input;
+  const { fieldValues, fieldStates, record, props } = input;
+  const conditions = normalizeConditions(input.conditions);
 
   // Build evaluation context for expressions
   // Pass fieldStates to enable access to isTouched, isDirty, etc.
@@ -481,7 +484,11 @@ export function conditionMatches(
     props,
     fieldStates,
   );
-  return evaluateConditionMatch(condition, context, fieldValues, fieldStates);
+  const [rule] = normalizeConditions([condition]);
+  return (
+    rule !== undefined &&
+    evaluateConditionMatch(rule, context, fieldValues, fieldStates)
+  );
 }
 
 /**
@@ -559,7 +566,7 @@ export function inferFieldsFromConditions(
 ): string[] {
   const fields: string[] = [];
 
-  for (const condition of conditions) {
+  for (const condition of normalizeConditions(conditions)) {
     // Add 'when' field reference(s)
     if (condition.when !== undefined) {
       if (typeof condition.when === "string") {
