@@ -9,6 +9,7 @@ import type {
   ValidatorFactory,
   ValidatorsConfig,
 } from "../types";
+import { own, warnDev } from "../utils";
 
 /**
  * Validate a value against a rule specification.
@@ -48,80 +49,47 @@ export async function validate(
   return runValidator(rules, value, formValues ?? {}, validators);
 }
 
+/** A validator that throws or rejects counts as a failed validation. */
+function toFailure(error: unknown): ValidationResult {
+  return {
+    type: "validation_error",
+    message:
+      error instanceof Error && error.message
+        ? error.message
+        : "Validation error",
+  };
+}
+
+/** Validators already reported as unusable by name. */
+const reported = new WeakSet<object>();
+
 /**
- * Run a single validator against a value
+ * Call a named entry with the real value.
  *
- * Handles both sync and async validators uniformly.
- *
- * @param validator - The validator function to run
- * @param value - The value to validate
- * @param formValues - All form values for cross-field validation
- * @returns Validation result (may be a Promise for async validators)
+ * Both shapes allowed by {@link ValidatorsConfig} are supported: a plain
+ * {@link ValidatorFunction} returns a result; a {@link ValidatorFactory} (e.g.
+ * `validators.minLength`) returns another function, and is then called without
+ * arguments to obtain its validator (PRD §10.2 by-name path). Telling them
+ * apart by the result keeps a plain validator at exactly one call per check.
  */
-function runSingleValidator(
-  validator: ValidatorFunction,
+function callNamed(
+  name: string,
+  entry: ValidatorsConfig[string],
   value: unknown,
   formValues: Record<string, unknown>,
 ): ValidationResult | Promise<ValidationResult> {
-  try {
-    return validator(value, formValues);
-  } catch (error) {
-    // If validator throws, treat as validation failure
-    return {
-      type: "validation_error",
-      message: error instanceof Error ? error.message : "Validation error",
-    };
+  const result: unknown = (entry as ValidatorFunction)(value, formValues);
+  if (typeof result !== "function") {
+    return result as ValidationResult | Promise<ValidationResult>;
   }
-}
-
-/**
- * Resolve a named validator from the validators config
- *
- * Supports both shapes allowed by {@link ValidatorsConfig}:
- * - A direct {@link ValidatorFunction} (called with `value` + `formValues`).
- * - A {@link ValidatorFactory} (`(...args) => ValidatorFunction`) — e.g.
- *   `validators.minLength`. When referenced **by name** (e.g.
- *   `validator: "minLength"`), PRD §10.2 documents calling the factory with
- *   no arguments to obtain the inner validator.
- *
- * Detection: a factory, invoked with no arguments, returns a function; a
- * plain validator returns a `ValidationResult` (`true | false | string |
- * undefined | object`). We probe with `undefined, {}` (matching the
- * `ValidatorFunction(value, formValues)` arity) and check the return type.
- *
- * @param name - Validator name
- * @param validators - Named validators config
- * @returns The validator function or undefined if not found
- */
-function resolveNamedValidator(
-  name: string,
-  validators: ValidatorsConfig,
-): ValidatorFunction | undefined {
-  const validator = validators[name];
-
-  if (typeof validator === "function") {
-    // Distinguish a factory from a plain validator. A factory invoked with
-    // the validator call signature returns another function; a plain
-    // validator returns a ValidationResult primitive/object.
-    //
-    // Wrap in try/catch: a plain validator that assumes a non-undefined value
-    // (e.g. `value.length`) would throw when probed with `undefined`, which
-    // we interpret as "not a factory".
-    let probe: unknown;
-    try {
-      probe = validator(undefined, {});
-    } catch {
-      return validator as ValidatorFunction;
-    }
-    if (typeof probe === "function") {
-      // It's a factory referenced by name — materialize the inner validator
-      // by calling the factory with no arguments (PRD §10.2 by-name path).
-      return (validator as ValidatorFactory)() as ValidatorFunction;
-    }
-    return validator as ValidatorFunction;
+  if (entry.length > 0 && !reported.has(entry)) {
+    reported.add(entry);
+    warnDev(
+      `Validator "${name}" needs an argument, so naming it checks nothing ` +
+        `useful. Register a ready one, e.g. ${name}5: ${name}(5).`,
+    );
   }
-
-  return undefined;
+  return (entry as ValidatorFactory)()(value, formValues);
 }
 
 /**
@@ -180,23 +148,35 @@ export async function runValidator(
       return true; // Pass if no validators configured
     }
 
-    const validator = resolveNamedValidator(spec, namedValidators);
-    if (!validator) {
+    const validator = own(namedValidators, spec);
+    if (typeof validator !== "function") {
       console.warn(`Validator "${spec}" not found in validators config`);
       return true; // Pass if validator not found
     }
 
-    const result = runSingleValidator(validator, value, formValues);
-    return Promise.resolve(result);
+    try {
+      return await callNamed(spec, validator, value, formValues);
+    } catch (error) {
+      return toFailure(error);
+    }
   }
 
   // Handle function (inline validator)
   if (typeof spec === "function") {
-    const result = runSingleValidator(spec, value, formValues);
-    return Promise.resolve(result);
+    try {
+      return await spec(value, formValues);
+    } catch (error) {
+      return toFailure(error);
+    }
   }
 
   // Unknown spec type - pass
+  if (spec !== undefined && spec !== null) {
+    warnDev(
+      `A validator must be a name, a function or a list of them. ` +
+        `Ignored: ${JSON.stringify(spec)}`,
+    );
+  }
   return true;
 }
 
@@ -232,12 +212,12 @@ export function runValidatorSync(
       return true;
     }
 
-    const validator = resolveNamedValidator(spec, namedValidators);
-    if (!validator) {
+    const validator = own(namedValidators, spec);
+    if (typeof validator !== "function") {
       return true;
     }
 
-    const result = validator(value, formValues);
+    const result = callNamed(spec, validator, value, formValues);
     // If it returns a Promise, this will fail at runtime
     // Use runValidator for async support
     return result as ValidationResult;
