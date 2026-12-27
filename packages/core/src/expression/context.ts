@@ -2,6 +2,7 @@
 // Implements the Dual Context Mapping pattern for expression evaluation
 
 import type { FormState, FieldState, FieldError } from "../types";
+import { hasKey, own } from "../utils";
 
 /**
  * Qualified prefixes that should NOT be auto-transformed
@@ -168,7 +169,7 @@ export function buildFormContext(
   // - "client.id" to resolve to value.id (for object values)
   for (const [fieldName, fieldState] of Object.entries(fields)) {
     // Don't override qualified prefixes
-    if (!(fieldName in context)) {
+    if (!hasKey(context, fieldName)) {
       context[fieldName] = createFieldStateProxy(fieldState);
     }
   }
@@ -246,9 +247,10 @@ export function buildEvaluationContext(
   // Build fields object - use full field states if available, otherwise just values
   const fields: Record<string, FieldStateForContext> = {};
   for (const [name, value] of Object.entries(fieldValues)) {
-    if (fieldStates && fieldStates[name]) {
+    const state = own(fieldStates, name);
+    if (state) {
       // Use full field state with metadata
-      fields[name] = fieldStates[name];
+      fields[name] = state;
     } else {
       // Fall back to minimal state with just value
       fields[name] = { value };
@@ -263,7 +265,7 @@ export function buildEvaluationContext(
   // Add unqualified shortcuts as proxies
   // Proxies enable accessing both value and metadata (isTouched, isDirty, etc.)
   for (const [fieldName] of Object.entries(fieldValues)) {
-    if (!(fieldName in context)) {
+    if (!hasKey(context, fieldName)) {
       context[fieldName] = createFieldStateProxy(fields[fieldName]);
     }
   }

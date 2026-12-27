@@ -7,6 +7,7 @@
 // compatibility with code importing from labels/.
 
 import type { FieldConfig } from "../types";
+import { own } from "../utils";
 
 /**
  * Sort fields by their order property
@@ -22,9 +23,10 @@ export function sortFieldsByOrder(
   fieldConfigs: Record<string, FieldConfig>,
 ): string[] {
   return [...fieldNames].sort((a, b) => {
-    const orderA = fieldConfigs[a]?.order ?? Infinity;
-    const orderB = fieldConfigs[b]?.order ?? Infinity;
-    return orderA - orderB;
+    const orderA = own(fieldConfigs, a)?.order ?? Infinity;
+    const orderB = own(fieldConfigs, b)?.order ?? Infinity;
+    // Infinity - Infinity is NaN, which would leave the order undefined.
+    return orderA === orderB ? 0 : orderA - orderB;
   });
 }
 

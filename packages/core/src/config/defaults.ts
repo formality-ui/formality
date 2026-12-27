@@ -3,6 +3,7 @@
 // ZERO framework dependencies
 
 import type { FieldConfig, InputConfig } from "../types";
+import { hasKey, own } from "../utils";
 
 /**
  * Resolve a field-level override against its type-level default. Returns the
@@ -101,13 +102,13 @@ export function resolveInitialValue(
   defaultValues?: Record<string, unknown>,
 ): unknown {
   // Priority 1: Explicit default value for this field
-  if (defaultValues && fieldName in defaultValues) {
+  if (defaultValues && hasKey(defaultValues, fieldName)) {
     return defaultValues[fieldName];
   }
 
   // Priority 2: Record value (using recordKey if specified)
   const recordKey = fieldConfig?.recordKey ?? fieldName;
-  if (record && recordKey in record) {
+  if (record && hasKey(record, recordKey)) {
     return record[recordKey];
   }
 
@@ -142,8 +143,8 @@ export function resolveAllInitialValues(
   const result: Record<string, unknown> = {};
 
   for (const [fieldName, fieldConfig] of Object.entries(fieldConfigs)) {
-    const type = fieldConfig.type ?? "textField";
-    const inputConfig = inputs[type];
+    const type = fieldConfig?.type ?? "textField";
+    const inputConfig = own(inputs, type);
 
     const value = resolveInitialValue(
       fieldName,
@@ -161,7 +162,7 @@ export function resolveAllInitialValues(
   // Also include any explicit default values not in config
   if (defaultValues) {
     for (const [fieldName, value] of Object.entries(defaultValues)) {
-      if (!(fieldName in result)) {
+      if (!hasKey(result, fieldName)) {
         result[fieldName] = value;
       }
     }
