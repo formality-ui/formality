@@ -2,7 +2,13 @@
 // Uses jsep for parsing and custom evaluation for safe expression execution
 
 import jsep from "jsep";
-import { unwrapFieldProxy } from "./context";
+import {
+  QUALIFIED_PREFIXES,
+  createFieldStateProxy,
+  isFieldProxy,
+  unwrapFieldProxy,
+} from "./context";
+import { hasKey, own } from "../utils";
 
 // Add typeof as a unary operator to JSEP
 // JSEP doesn't support typeof by default, so we add it
@@ -56,6 +62,108 @@ function isSafeNumber(value: unknown): value is number {
   );
 }
 
+/** How many `quietly` calls are active; warnings are held back meanwhile. */
+let quiet = 0;
+
+/** Evaluate without the development warnings (for look-ahead evaluation). */
+export function quietly<T>(run: () => T): T {
+  quiet++;
+  try {
+    return run();
+  } finally {
+    quiet--;
+  }
+}
+
+function warn(...args: unknown[]): void {
+  if (process.env.NODE_ENV !== "production" && quiet === 0) {
+    console.warn(...args);
+  }
+}
+
+/**
+ * Text inputs hold numbers as text. Returns the number behind `value` when it
+ * is written plainly ("5", "-1.50"); codes such as "007" or "1e3" stay text.
+ */
+function asNumber(value: unknown): unknown {
+  return typeof value === "string" &&
+    /^\s*-?(0|[1-9]\d*)?(\.\d+)?\s*$/.test(value) &&
+    value.trim() !== "" &&
+    value.trim() !== "-"
+    ? Number(value)
+    : value;
+}
+
+/** Does this part of the expression contain a quoted string to append to? */
+function isTextNode(node: Expression): boolean {
+  if (node.type === "Literal") {
+    return typeof (node as Literal).value === "string";
+  }
+  const { operator, left, right } = node as BinaryExpression;
+  return (
+    node.type === "BinaryExpression" &&
+    operator === "+" &&
+    (isTextNode(left) || isTextNode(right))
+  );
+}
+
+const QUALIFIED = new Set<string>(QUALIFIED_PREFIXES);
+
+/** A bare `record` (or `fields`, …) means the field of that name, if any. */
+function readIdentifier(name: string, context: EvaluationContext): unknown {
+  if (QUALIFIED.has(name)) {
+    const field = own(
+      context.fields as Record<string, { value: unknown }>,
+      name,
+    );
+    if (field) return createFieldStateProxy(field);
+  }
+  return hasKey(context, name) ? context[name] : undefined;
+}
+
+function evaluateMember(
+  node: MemberExpression,
+  context: EvaluationContext,
+): unknown {
+  const target = node.object as Expression;
+  const key = node.computed
+    ? String(unwrapFieldProxy(evaluateNode(node.property, context)))
+    : (node.property as Identifier).name;
+
+  // `record.x`: here the prefix is the namespace, not a field of that name.
+  if (target.type === "Identifier") {
+    const { name } = target as Identifier;
+    if (QUALIFIED.has(name) && hasKey(context, name)) {
+      return getProperty(context[name], key);
+    }
+  }
+
+  // `option.value.label`: `value` is the field's value, as it always was; the
+  // option's own `value` is only used when the field's value has no such key.
+  if (target.type === "MemberExpression") {
+    const { object, property, computed } = target as MemberExpression;
+    if (!computed && (property as Identifier).name === "value") {
+      const field = evaluateNode(object as Expression, context);
+      if (isFieldProxy(field)) {
+        const whole = unwrapFieldProxy(field);
+        if (typeof whole === "object" && whole !== null && key in whole) {
+          return getProperty(whole, key);
+        }
+      }
+    }
+  }
+
+  const object = evaluateNode(target, context);
+  if (key === "value" && isFieldProxy(object)) {
+    const whole = unwrapFieldProxy(object);
+    // `country.value` on a `{ value, label }` option is the option's value.
+    return typeof whole === "object" && whole !== null && hasKey(whole, "value")
+      ? (whole as Record<string, unknown>).value
+      : whole;
+  }
+  return getProperty(object, key);
+}
+
 /**
  * Get a property from an object safely
  */
@@ -63,7 +171,16 @@ function getProperty(obj: unknown, key: string): unknown {
   if (obj === null || obj === undefined) {
     return undefined;
   }
+  if (typeof obj === "string") {
+    return key === "length" ? obj.length : undefined;
+  }
   if (typeof obj === "object") {
+    if (
+      (key === "constructor" || key === "__proto__" || key === "prototype") &&
+      !Object.prototype.hasOwnProperty.call(obj, key)
+    ) {
+      return undefined;
+    }
     return (obj as Record<string, unknown>)[key];
   }
   return undefined;
@@ -78,19 +195,10 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
       return (node as Literal).value;
 
     case "Identifier":
-      return context[(node as Identifier).name];
+      return readIdentifier((node as Identifier).name, context);
 
     case "MemberExpression": {
-      const memberNode = node as MemberExpression;
-      const object = evaluateNode(memberNode.object, context);
-      if (memberNode.computed) {
-        // bracket notation: obj[expr]
-        const property = evaluateNode(memberNode.property, context);
-        return getProperty(object, String(property));
-      } else {
-        // dot notation: obj.prop
-        return getProperty(object, (memberNode.property as Identifier).name);
-      }
+      return evaluateMember(node as MemberExpression, context);
     }
 
     case "BinaryExpression": {
@@ -129,8 +237,21 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
       const left = evaluateNode(binaryNode.left, context);
       const right = evaluateNode(binaryNode.right, context);
       // Unwrap proxies for comparison/arithmetic operations
-      const leftValue = unwrapFieldProxy(left);
-      const rightValue = unwrapFieldProxy(right);
+      let leftValue = unwrapFieldProxy(left);
+      let rightValue = unwrapFieldProxy(right);
+
+      // Numbers typed into text inputs count as numbers. A quoted string in the
+      // expression keeps `+` a text join: `price + " EUR"`, `"" + a + b`.
+      const joinsText =
+        isTextNode(binaryNode.left) || isTextNode(binaryNode.right);
+      if (!joinsText && /^([-+*/%]|[<>]=?)$/.test(binaryNode.operator)) {
+        const l = asNumber(leftValue);
+        const r = asNumber(rightValue);
+        if (typeof l === "number" && typeof r === "number") {
+          leftValue = l;
+          rightValue = r;
+        }
+      }
 
       // Handle string concatenation and numeric addition for +
       if (binaryNode.operator === "+") {
@@ -152,8 +273,8 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
         }
         // For numeric addition, validate both are safe numbers
         if (!isSafeNumber(leftValue) || !isSafeNumber(rightValue)) {
-          if (process.env.NODE_ENV !== "production") {
-            console.warn(
+          if (quiet === 0) {
+            warn(
               `[Formality Expression] Type error: ` +
                 `Invalid operands for + (null/undefined not allowed): ` +
                 `left=${typeof leftValue}, right=${typeof rightValue}`,
@@ -164,8 +285,8 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
         // Safe numeric addition
         const result = (leftValue as number) + (rightValue as number);
         if (!Number.isFinite(result)) {
-          if (process.env.NODE_ENV !== "production") {
-            console.warn(
+          if (quiet === 0) {
+            warn(
               `[Formality Expression] Arithmetic overflow: ` +
                 `${leftValue} + ${rightValue} produced ${result}`,
             );
@@ -180,8 +301,8 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
       if (arithmeticOps.includes(binaryNode.operator as string)) {
         // Validate operands are safe numbers
         if (!isSafeNumber(leftValue) || !isSafeNumber(rightValue)) {
-          if (process.env.NODE_ENV !== "production") {
-            console.warn(
+          if (quiet === 0) {
+            warn(
               `[Formality Expression] Type error: ` +
                 `Invalid operands for ${binaryNode.operator} (null/undefined not allowed): ` +
                 `left=${typeof leftValue}, right=${typeof rightValue}`,
@@ -200,7 +321,7 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
             if (process.env.NODE_ENV !== "production") {
               const opName =
                 binaryNode.operator === "/" ? "Division" : "Modulo";
-              console.warn(`[Formality Expression] ${opName} by zero`);
+              warn(`[Formality Expression] ${opName} by zero`);
             }
             return undefined;
           }
@@ -227,8 +348,8 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
 
         // Validate result (catch overflow to Infinity)
         if (!Number.isFinite(result)) {
-          if (process.env.NODE_ENV !== "production") {
-            console.warn(
+          if (quiet === 0) {
+            warn(
               `[Formality Expression] Arithmetic overflow: ` +
                 `${l} ${binaryNode.operator} ${r} produced ${result}`,
             );
@@ -334,13 +455,14 @@ function evaluateNode(node: Expression, context: EvaluationContext): unknown {
     }
 
     case "Compound": {
-      // Compound expressions (multiple statements) - evaluate last one
-      const compoundNode = node as Compound;
-      let result: unknown;
-      for (const bodyNode of compoundNode.body) {
-        result = evaluateNode(bodyNode, context);
-      }
-      return result;
+      // Several expressions in a row: `a and b`, `a; b`, `a, b`. Using only the
+      // last one would quietly drop the others.
+      const { body } = node as Compound;
+      if (body.length === 0) return undefined;
+      throw new Error(
+        "This is more than one expression. Use &&, || and ! instead of " +
+          "and, or, not, commas or semicolons",
+      );
     }
 
     default:
@@ -385,8 +507,8 @@ export function evaluate(expr: string, context: EvaluationContext): unknown {
     return unwrapped;
   } catch (error) {
     // Log error in development, return undefined in production
-    if (process.env.NODE_ENV !== "production") {
-      console.warn(`Expression evaluation error for "${expr}":`, error);
+    if (quiet === 0) {
+      warn(`Expression evaluation error for "${expr}":`, error);
     }
     return undefined;
   }

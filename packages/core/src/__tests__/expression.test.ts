@@ -129,9 +129,10 @@ describe("Expression Engine", () => {
       expect(evaluate("1 != '1'", {})).toBe(false);
     });
 
-    // E4: Compound node (comma-separated expressions) returns the last
-    it("evaluates comma-separated (Compound) expressions, returning the last", () => {
-      expect(evaluate("1, 2, 3", {})).toBe(3);
+    // E4: Compound node. Using only the last part would quietly drop the others
+    // (`age > 18 and country == "US"` used to check only the country).
+    it("refuses several expressions in a row", () => {
+      expect(evaluate("1, 2, 3", {})).toBeUndefined();
     });
 
     // E2b: arithmetic (-,*,/,%) with a null/undefined operand → warn + undefined
@@ -329,7 +330,10 @@ describe("Expression Engine", () => {
       });
 
       it("should skip qualified prefixes when followed by dot", () => {
-        expect(inferFieldsFromExpression("fields.client.value")).toEqual([]);
+        // `fields.x` is the documented long form of `x`, so it is a dependency.
+        expect(inferFieldsFromExpression("fields.client.value")).toEqual([
+          "client",
+        ]);
         expect(inferFieldsFromExpression("record.name")).toEqual([]);
         expect(inferFieldsFromExpression("props.label")).toEqual([]);
       });

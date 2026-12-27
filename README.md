@@ -460,6 +460,12 @@ selectProps: {
 }
 ```
 
+Text from plain inputs counts as a number in arithmetic and comparisons:
+`price + tax` is `15` for `"10"` and `"5"`. An expression with a quoted string in
+it joins text instead: `first + " " + last`. On an option such as
+`{ value: "us", label: "USA" }`, `country.value` is `"us"`. Combine tests with
+`&&` and `||`; `and`, `or`, `,` and `;` are not supported and give no result.
+
 **Callback functions** (require explicit `subscribesTo`):
 
 ```tsx

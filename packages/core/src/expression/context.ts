@@ -99,6 +99,9 @@ export function createFieldStateProxy(
       if (value !== null && value !== undefined && typeof value === "object") {
         return (value as Record<string, unknown>)[prop as string];
       }
+      if (typeof value === "string" && prop === "length") {
+        return value.length;
+      }
 
       return undefined;
     },

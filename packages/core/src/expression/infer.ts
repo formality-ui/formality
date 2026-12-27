@@ -4,9 +4,14 @@
 import { QUALIFIED_PREFIXES, KEYWORDS } from "./context";
 
 /**
- * Regular expression to match valid JavaScript identifiers
+ * Regular expression to match valid JavaScript identifiers, in any language
  */
-const IDENTIFIER_REGEX = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\b/g;
+const IDENTIFIER_REGEX =
+  /(?<![\p{L}\p{N}\p{M}_$])([\p{L}_$][\p{L}\p{N}\p{M}_$]*)/gu;
+
+/** The field named right after `fields`: `.name` or `["any name"]` */
+const FIELDS_MEMBER_REGEX =
+  /^\s*(?:\??\.\s*([\p{L}_$][\p{L}\p{N}\p{M}_$]*)|(?:\?\.)?\[\s*(["'])(.*?)\2\s*\])/u;
 
 /**
  * Set of JavaScript keywords to skip
@@ -23,7 +28,8 @@ const QUALIFIED_PREFIX_SET = new Set<string>(QUALIFIED_PREFIXES);
  *
  * Scans the expression for unqualified identifiers that represent field names.
  * Skips JavaScript keywords and identifiers inside string literals.
- * Qualified prefixes (fields, record, props, etc.) are only skipped when followed by a dot.
+ * Qualified prefixes (record, props, etc.) are only skipped when followed by a dot
+ * or bracket; after `fields`, the field that follows is the dependency.
  *
  * @param expr - Expression string to analyze
  * @returns Array of unique field names referenced
@@ -32,6 +38,7 @@ const QUALIFIED_PREFIX_SET = new Set<string>(QUALIFIED_PREFIXES);
  * inferFieldsFromExpression("client.id") // → ["client"]
  * inferFieldsFromExpression("client && signed") // → ["client", "signed"]
  * inferFieldsFromExpression("record.name") // → [] (qualified path)
+ * inferFieldsFromExpression("fields.client.value") // → ["client"]
  * inferFieldsFromExpression("true && false") // → [] (keywords)
  * inferFieldsFromExpression("fields === null") // → ["fields"] (not followed by dot)
  * inferFieldsFromExpression('signed ? "target-on" : "target-off"') // → ["signed"] (string contents skipped)
@@ -102,7 +109,17 @@ export function inferFieldsFromExpression(expr: string): string[] {
     // (e.g., "fields" in "fields.client" - skip it)
     // But "fields" NOT followed by a dot is a field reference
     const afterMatch = expr.slice(matchIndex + identifier.length);
-    if (afterMatch.startsWith(".") && QUALIFIED_PREFIX_SET.has(identifier)) {
+    if (identifier === "fields") {
+      const member = FIELDS_MEMBER_REGEX.exec(afterMatch);
+      if (member) {
+        fields.push(member[1] ?? member[3]);
+        continue;
+      }
+    }
+    if (
+      /^\s*(\?\.|\.|\[)/.test(afterMatch) &&
+      QUALIFIED_PREFIX_SET.has(identifier)
+    ) {
       continue;
     }
 
